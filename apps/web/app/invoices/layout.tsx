@@ -3,5 +3,5 @@
 import AuthGuard from '../../components/auth-guard';
 
 export default function InvoicesLayout({ children }: { children: React.ReactNode }) {
-    return <AuthGuard>{children}</AuthGuard>;
+    return <AuthGuard module="invoices">{children}</AuthGuard>;
 }

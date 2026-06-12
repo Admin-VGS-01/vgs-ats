@@ -3,5 +3,5 @@
 import AuthGuard from '../../components/auth-guard';
 
 export default function AdminLayout({ children }: { children: React.ReactNode }) {
-    return <AuthGuard requiredRoles={['master_admin']}>{children}</AuthGuard>;
+    return <AuthGuard requiredRoles={['master_admin']} module="admin">{children}</AuthGuard>;
 }

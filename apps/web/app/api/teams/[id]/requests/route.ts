@@ -1,35 +1,44 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireTeamRole, requireUser } from '@/lib/server/auth';
-import { ensureSchema, rawQuery } from '@/lib/server/postgres';
+import { requireUser } from '@/lib/server/auth';
+import { requireTenantAdmin } from '@/lib/server/rbac';
+import { adminSelect, eq } from '@/lib/server/tenant-api';
 
 interface Params {
     params: Promise<{ id: string }>;
 }
 
 export async function GET(request: NextRequest, { params }: Params) {
-    await ensureSchema();
     const user = await requireUser(request);
     const { id } = await params;
-    requireTeamRole(user, id, ['admin', 'manager']);
+    requireTenantAdmin(user, id);
 
-    const result = await rawQuery(`
-        SELECT r.*, u.first_name, u.last_name, u.email
-        FROM ats_team_access_requests r
-        INNER JOIN ats_users u ON u.id = r.user_id
-        WHERE r.team_id = $1 AND r.status = 'pending'
-        ORDER BY r.created_at ASC
-    `, [id]);
+    const rows = await adminSelect<Array<{
+        id: string;
+        tenant_id: string;
+        user_id: string;
+        status: string;
+        profiles?: {
+            id: string;
+            first_name: string;
+            last_name: string;
+            email: string;
+        } | null;
+    }>>(
+        `/rest/v1/tenant_access_requests?select=id,tenant_id,user_id,status,profiles!tenant_access_requests_user_id_fkey(id,first_name,last_name,email)&${eq('tenant_id', id)}&status=eq.pending&order=created_at.asc`
+    );
 
-    return NextResponse.json(result.rows.map((row) => ({
-        id: row.id,
-        teamId: row.team_id,
-        userId: row.user_id,
-        status: row.status,
-        user: {
-            id: row.user_id,
-            firstName: row.first_name,
-            lastName: row.last_name,
-            email: row.email,
-        },
-    })));
+    return NextResponse.json(
+        rows.map((row) => ({
+            id: row.id,
+            teamId: row.tenant_id,
+            userId: row.user_id,
+            status: row.status,
+            user: {
+                id: row.profiles?.id || row.user_id,
+                firstName: row.profiles?.first_name || '',
+                lastName: row.profiles?.last_name || '',
+                email: row.profiles?.email || '',
+            },
+        }))
+    );
 }

@@ -3,6 +3,7 @@
 import Link from 'next/link';
 import { usePathname, useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/firebase/AuthContext';
+import { accessibleNavigation, firstAccessibleRoute } from '@/lib/authorization';
 import {
     LayoutDashboard,
     Users,
@@ -16,7 +17,7 @@ import {
     Settings,
     LogOut,
     Menu,
-    Bell,
+    ShieldCheck,
     Armchair,
     ClipboardCheck,
     X
@@ -42,7 +43,10 @@ export function SiteHeader() {
         return () => window.removeEventListener('click', handleClickOutside);
     }, [userMenuOpen]);
 
-    const navigation = [
+    const navigationConfig = [
+        ...(userData?.systemRole === 'master_admin'
+            ? [{ name: 'Admin', href: '/admin', icon: ShieldCheck }]
+            : []),
         { name: 'Dashboard', href: '/dashboard', icon: LayoutDashboard },
         { name: 'Jobs', href: '/jobs', icon: Briefcase },
         { name: 'Candidates', href: '/candidates', icon: Users },
@@ -55,6 +59,8 @@ export function SiteHeader() {
         { name: 'Timesheets', href: '/timesheets', icon: Clock },
         { name: 'Invoices', href: '/invoices', icon: FileText },
     ];
+    const allowed = new Set(accessibleNavigation(userData).map((item) => item.href));
+    const navigation = navigationConfig.filter((item) => allowed.has(item.href));
 
     const handleSignOut = async () => {
         try {
@@ -75,14 +81,14 @@ export function SiteHeader() {
                 <div className="mr-6 flex items-center gap-4">
                     {/* Explicit Home Button as requested */}
                     <button
-                        onClick={() => router.push('/dashboard')}
+                        onClick={() => router.push(firstAccessibleRoute(userData))}
                         className="p-2 text-gray-600 hover:text-primary hover:bg-primary/10 rounded-lg transition-colors hidden md:block"
                         title="Home"
                     >
                         <LayoutDashboard size={20} />
                     </button>
 
-                    <Link href="/dashboard" className="flex items-center gap-3 group">
+                    <Link href={firstAccessibleRoute(userData)} className="flex items-center gap-3 group">
                         <div className="h-9 w-9 rounded-xl bg-gradient-to-br from-primary to-primary-dark flex items-center justify-center text-white font-bold text-xl shadow-sm transition-transform group-hover:scale-105">
                             A
                         </div>

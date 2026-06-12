@@ -1,37 +1,38 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireUser, randomId } from '@/lib/server/auth';
-import { ensureSchema, rawQuery } from '@/lib/server/postgres';
+import { adminInsert, adminSelect, eq } from '@/lib/server/tenant-api';
 
 interface Params {
     params: Promise<{ id: string }>;
 }
 
 export async function POST(request: NextRequest, { params }: Params) {
-    await ensureSchema();
     const user = await requireUser(request);
     const { id } = await params;
 
-    const team = await rawQuery(
-        'SELECT 1 FROM ats_teams WHERE id = $1 AND status = $2 AND is_discoverable = TRUE',
-        [id, 'active']
+    const tenantRows = await adminSelect<Array<{ id: string; status: string; is_discoverable: boolean; suspended_at: string | null }>>(
+        `/rest/v1/tenants?select=id,status,is_discoverable,suspended_at&${eq('id', id)}`
     );
-    if (!team.rowCount) return NextResponse.json({ message: 'Team is not available for access requests' }, { status: 404 });
+    const tenant = tenantRows[0];
 
-    const existing = await rawQuery(
-        'SELECT 1 FROM ats_team_memberships WHERE user_id = $1 AND team_id = $2',
-        [user.id, id]
+    if (!tenant || tenant.status !== 'active' || !tenant.is_discoverable || tenant.suspended_at) {
+        return NextResponse.json({ message: 'Organization is not available for access requests' }, { status: 404 });
+    }
+
+    if (user.memberships.some((membership) => membership.tenantId === id)) {
+        return NextResponse.json({ message: 'Already a member' }, { status: 400 });
+    }
+
+    await adminInsert(
+        '/rest/v1/tenant_access_requests',
+        {
+            id: randomId(),
+            user_id: user.id,
+            tenant_id: id,
+            status: 'pending',
+        },
+        'resolution=merge-duplicates,return=minimal'
     );
-    if (existing.rowCount) return NextResponse.json({ message: 'Already a member' }, { status: 400 });
 
-    const result = await rawQuery(
-        `
-            INSERT INTO ats_team_access_requests (id, user_id, team_id, status)
-            VALUES ($1, $2, $3, 'pending')
-            ON CONFLICT (user_id, team_id) DO UPDATE SET status = 'pending', updated_at = NOW()
-            RETURNING *
-        `,
-        [randomId('req_'), user.id, id]
-    );
-
-    return NextResponse.json(result.rows[0], { status: 201 });
+    return NextResponse.json({ ok: true }, { status: 201 });
 }

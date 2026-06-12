@@ -1,89 +1,108 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireSystemRole, requireUser, randomId } from '@/lib/server/auth';
-import { ensureSchema, rawQuery } from '@/lib/server/postgres';
+import {
+    adminInsert,
+    adminSelect,
+    assignTenantRole,
+    createTenantSettings,
+    provisionTenantRoles,
+    slugify,
+} from '@/lib/server/tenant-api';
 
 function json(data: unknown, status = 200) {
     return NextResponse.json(data, { status });
 }
 
-interface TeamRow {
-    id: string;
-    name: string;
-    industry: string | null;
-    description: string | null;
-    is_discoverable: boolean;
-    status: string;
-    created_by: string | null;
-    created_at: Date;
-}
-
-function mapTeam(row: TeamRow) {
-    return {
-        id: row.id,
-        name: row.name,
-        industry: row.industry,
-        description: row.description,
-        isDiscoverable: row.is_discoverable,
-        status: row.status,
-        createdBy: row.created_by,
-        createdAt: row.created_at,
-    };
-}
-
 export async function GET(request: NextRequest) {
-    await ensureSchema();
-    await requireUser(request);
+    const user = await requireUser(request);
+    const rows = await adminSelect<Array<{
+        id: string;
+        name: string;
+        slug: string;
+        industry: string | null;
+        description: string | null;
+        is_discoverable: boolean;
+        status: string;
+        suspended_at: string | null;
+    }>>('/rest/v1/tenants?select=id,name,slug,industry,description,is_discoverable,status,suspended_at&order=created_at.desc');
 
-    const result = await rawQuery<TeamRow>(`
-        SELECT *
-        FROM ats_teams
-        WHERE status = 'active' AND is_discoverable = TRUE
-        ORDER BY created_at DESC
-    `);
-
-    return json(result.rows.map(mapTeam));
+    return json(
+        rows
+            .filter((row) => user.systemRole === 'master_admin' || user.memberships.some((membership) => membership.tenantId === row.id) || (row.is_discoverable && row.status === 'active' && !row.suspended_at))
+            .map((row) => ({
+                id: row.id,
+                name: row.name,
+                slug: row.slug,
+                industry: row.industry,
+                description: row.description,
+                isDiscoverable: row.is_discoverable,
+                status: row.status,
+            }))
+    );
 }
 
 export async function POST(request: NextRequest) {
-    await ensureSchema();
     const user = await requireUser(request);
     requireSystemRole(user, ['master_admin']);
+
     const body = await request.json().catch(() => ({}));
-    const id = randomId('team_');
+    const tenantId = randomId();
+    const tenantSlug = slugify(String(body.slug || body.name || `organization-${Date.now()}`));
 
-    const result = await rawQuery<TeamRow>(
-        `
-            INSERT INTO ats_teams (id, name, industry, description, is_discoverable, created_by)
-            VALUES ($1, $2, $3, $4, $5, $6)
-            RETURNING *
-        `,
-        [
-            id,
-            body.name || 'Untitled Team',
-            body.industry || null,
-            body.description || null,
-            body.isDiscoverable ?? true,
-            user.id,
-        ]
+    const tenants = await adminInsert<Array<{
+        id: string;
+        slug: string;
+        name: string;
+        industry: string | null;
+        description: string | null;
+        is_discoverable: boolean;
+        status: string;
+        created_by: string | null;
+        created_at: string;
+    }>>(
+        '/rest/v1/tenants',
+        {
+            id: tenantId,
+            slug: tenantSlug,
+            name: String(body.name || 'Untitled Organization'),
+            industry: body.industry || null,
+            description: body.description || null,
+            is_discoverable: body.isDiscoverable ?? true,
+            created_by: user.id,
+        }
     );
 
-    await rawQuery(
-        `
-            INSERT INTO ats_team_memberships (user_id, team_id, role)
-            VALUES ($1, $2, 'admin')
-            ON CONFLICT (user_id, team_id) DO UPDATE SET role = 'admin'
-        `,
-        [user.id, id]
+    await createTenantSettings(tenantId);
+    const roles = await provisionTenantRoles(tenantId, user.id);
+
+    await adminInsert(
+        '/rest/v1/tenant_memberships',
+        {
+            user_id: user.id,
+            tenant_id: tenantId,
+            role: 'owner',
+        },
+        'resolution=merge-duplicates,return=minimal'
     );
 
-    await rawQuery(
-        `
-            INSERT INTO ats_team_settings (team_id, data)
-            VALUES ($1, '{}'::jsonb)
-            ON CONFLICT (team_id) DO NOTHING
-        `,
-        [id]
-    );
+    const adminRole = roles.find((role) => role.slug === 'admin');
+    if (adminRole) {
+        await assignTenantRole(tenantId, user.id, adminRole.id, user.id);
+    }
 
-    return json(mapTeam(result.rows[0]), 201);
+    const tenant = tenants[0];
+    return json(
+        {
+            id: tenant.id,
+            slug: tenant.slug,
+            name: tenant.name,
+            industry: tenant.industry,
+            description: tenant.description,
+            isDiscoverable: tenant.is_discoverable,
+            status: tenant.status,
+            createdBy: tenant.created_by,
+            createdAt: tenant.created_at,
+        },
+        201
+    );
 }

@@ -1,17 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireTeamRole, requireUser } from '@/lib/server/auth';
-import { ensureSchema, rawQuery } from '@/lib/server/postgres';
+import { requireUser } from '@/lib/server/auth';
+import { requireTenantAdmin } from '@/lib/server/rbac';
+import { adminPatch, eq } from '@/lib/server/tenant-api';
 
 interface Params {
     params: Promise<{ id: string; requestId: string }>;
 }
 
 export async function POST(request: NextRequest, { params }: Params) {
-    await ensureSchema();
     const user = await requireUser(request);
     const { id, requestId } = await params;
-    requireTeamRole(user, id, ['admin', 'manager']);
+    requireTenantAdmin(user, id);
 
-    await rawQuery('UPDATE ats_team_access_requests SET status = $1, updated_at = NOW() WHERE id = $2 AND team_id = $3', ['rejected', requestId, id]);
+    await adminPatch(
+        `/rest/v1/tenant_access_requests?${eq('id', requestId)}&${eq('tenant_id', id)}`,
+        {
+            status: 'rejected',
+            updated_at: new Date().toISOString(),
+        },
+        'return=minimal'
+    );
+
     return NextResponse.json({ ok: true });
 }

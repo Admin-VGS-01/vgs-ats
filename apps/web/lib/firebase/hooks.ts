@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { collection, onSnapshot, orderBy, query } from 'firebase/firestore';
 import { db } from './config';
 import { useAuth } from './AuthContext';
+import { canAccessModule } from '@/lib/authorization';
 
 export type DashboardDateRange = 'today' | 'week' | 'month' | 'quarter' | 'year' | 'custom';
 
@@ -101,6 +102,7 @@ interface DashboardRecords {
     interviews: Interview[];
     timesheets: Timesheet[];
     projects: Project[];
+    talentBench: Candidate[];
 }
 
 function toDate(value: unknown): Date | null {
@@ -254,6 +256,7 @@ export function useDashboardData(
         interviews: [],
         timesheets: [],
         projects: [],
+        talentBench: [],
     });
     const [loadedTeamId, setLoadedTeamId] = useState<string | null>(null);
 
@@ -262,36 +265,63 @@ export function useDashboardData(
 
         const loaded = new Set<keyof DashboardRecords>();
         const teamId = userData.teamId;
+        const accessibleCollections = {
+            candidates: canAccessModule(userData, 'candidates', 'read'),
+            jobs: canAccessModule(userData, 'jobs', 'read'),
+            submissions: canAccessModule(userData, 'submissions', 'read'),
+            interviews: canAccessModule(userData, 'interviews', 'read'),
+            timesheets: canAccessModule(userData, 'timesheets', 'read'),
+            projects: canAccessModule(userData, 'projects', 'read'),
+            talentBench: canAccessModule(userData, 'talent-bench', 'read'),
+        };
         const markLoaded = (key: keyof DashboardRecords) => {
             loaded.add(key);
-            if (loaded.size === 6) setLoadedTeamId(teamId);
+            if (loaded.size === 7) setLoadedTeamId(teamId);
         };
 
         const subscriptions = [
-            onSnapshot(query(collection(db, 'teams', teamId, 'candidates'), orderBy('createdAt', 'desc')), (snap) => {
-                setRecords((prev) => ({ ...prev, candidates: snap.docs.map((item) => ({ id: item.id, ...item.data() })) as Candidate[] }));
-                markLoaded('candidates');
-            }),
-            onSnapshot(query(collection(db, 'teams', teamId, 'jobs'), orderBy('createdAt', 'desc')), (snap) => {
-                setRecords((prev) => ({ ...prev, jobs: snap.docs.map((item) => ({ id: item.id, ...item.data() })) as Job[] }));
-                markLoaded('jobs');
-            }),
-            onSnapshot(query(collection(db, 'teams', teamId, 'submissions'), orderBy('createdAt', 'desc')), (snap) => {
-                setRecords((prev) => ({ ...prev, submissions: snap.docs.map((item) => ({ id: item.id, ...item.data() })) as Submission[] }));
-                markLoaded('submissions');
-            }),
-            onSnapshot(query(collection(db, 'teams', teamId, 'interviews'), orderBy('scheduledAt', 'asc')), (snap) => {
-                setRecords((prev) => ({ ...prev, interviews: snap.docs.map((item) => ({ id: item.id, ...item.data() })) as Interview[] }));
-                markLoaded('interviews');
-            }),
-            onSnapshot(query(collection(db, 'teams', teamId, 'timesheets'), orderBy('createdAt', 'desc')), (snap) => {
-                setRecords((prev) => ({ ...prev, timesheets: snap.docs.map((item) => ({ id: item.id, ...item.data() })) as Timesheet[] }));
-                markLoaded('timesheets');
-            }),
-            onSnapshot(query(collection(db, 'teams', teamId, 'projects'), orderBy('createdAt', 'desc')), (snap) => {
-                setRecords((prev) => ({ ...prev, projects: snap.docs.map((item) => ({ id: item.id, ...item.data() })) as Project[] }));
-                markLoaded('projects');
-            }),
+            accessibleCollections.candidates
+                ? onSnapshot(query(collection(db, 'teams', teamId, 'candidates'), orderBy('createdAt', 'desc')), (snap) => {
+                    setRecords((prev) => ({ ...prev, candidates: snap.docs.map((item) => ({ id: item.id, ...item.data() })) as Candidate[] }));
+                    markLoaded('candidates');
+                })
+                : (markLoaded('candidates'), () => undefined),
+            accessibleCollections.jobs
+                ? onSnapshot(query(collection(db, 'teams', teamId, 'jobs'), orderBy('createdAt', 'desc')), (snap) => {
+                    setRecords((prev) => ({ ...prev, jobs: snap.docs.map((item) => ({ id: item.id, ...item.data() })) as Job[] }));
+                    markLoaded('jobs');
+                })
+                : (markLoaded('jobs'), () => undefined),
+            accessibleCollections.submissions
+                ? onSnapshot(query(collection(db, 'teams', teamId, 'submissions'), orderBy('createdAt', 'desc')), (snap) => {
+                    setRecords((prev) => ({ ...prev, submissions: snap.docs.map((item) => ({ id: item.id, ...item.data() })) as Submission[] }));
+                    markLoaded('submissions');
+                })
+                : (markLoaded('submissions'), () => undefined),
+            accessibleCollections.interviews
+                ? onSnapshot(query(collection(db, 'teams', teamId, 'interviews'), orderBy('scheduledAt', 'asc')), (snap) => {
+                    setRecords((prev) => ({ ...prev, interviews: snap.docs.map((item) => ({ id: item.id, ...item.data() })) as Interview[] }));
+                    markLoaded('interviews');
+                })
+                : (markLoaded('interviews'), () => undefined),
+            accessibleCollections.timesheets
+                ? onSnapshot(query(collection(db, 'teams', teamId, 'timesheets'), orderBy('createdAt', 'desc')), (snap) => {
+                    setRecords((prev) => ({ ...prev, timesheets: snap.docs.map((item) => ({ id: item.id, ...item.data() })) as Timesheet[] }));
+                    markLoaded('timesheets');
+                })
+                : (markLoaded('timesheets'), () => undefined),
+            accessibleCollections.projects
+                ? onSnapshot(query(collection(db, 'teams', teamId, 'projects'), orderBy('createdAt', 'desc')), (snap) => {
+                    setRecords((prev) => ({ ...prev, projects: snap.docs.map((item) => ({ id: item.id, ...item.data() })) as Project[] }));
+                    markLoaded('projects');
+                })
+                : (markLoaded('projects'), () => undefined),
+            accessibleCollections.talentBench
+                ? onSnapshot(query(collection(db, 'teams', teamId, 'talent-bench'), orderBy('createdAt', 'desc')), (snap) => {
+                    setRecords((prev) => ({ ...prev, talentBench: snap.docs.map((item) => ({ id: item.id, ...item.data() })) as Candidate[] }));
+                    markLoaded('talentBench');
+                })
+                : (markLoaded('talentBench'), () => undefined),
         ];
 
         return () => subscriptions.forEach((unsubscribe) => unsubscribe());
@@ -316,28 +346,45 @@ export function useDashboardData(
 
         return {
             metrics: {
-                candidates: records.candidates.filter((candidate) => !['rejected', 'withdrawn'].includes(candidate.status)).length,
-                jobs: records.jobs.filter((job) => ['open', 'active'].includes(String(job.status || '').toLowerCase())).length,
-                submissions: rangeSubmissions.length,
-                timesheets: rangeTimesheets.filter((timesheet) => !['approved', 'paid'].includes(String(timesheet.status || '').toLowerCase())).length,
-                projects: records.projects.filter((project) => String(project.status || '').toLowerCase() === 'active').length,
+                candidates: canAccessModule(userData, 'candidates', 'read')
+                    ? records.candidates.filter((candidate) => !['rejected', 'withdrawn'].includes(candidate.status)).length
+                    : null,
+                jobs: canAccessModule(userData, 'jobs', 'read')
+                    ? records.jobs.filter((job) => ['open', 'active'].includes(String(job.status || '').toLowerCase())).length
+                    : null,
+                submissions: canAccessModule(userData, 'submissions', 'read') ? rangeSubmissions.length : null,
+                timesheets: canAccessModule(userData, 'timesheets', 'read')
+                    ? rangeTimesheets.filter((timesheet) => !['approved', 'paid'].includes(String(timesheet.status || '').toLowerCase())).length
+                    : null,
+                projects: canAccessModule(userData, 'projects', 'read')
+                    ? records.projects.filter((project) => String(project.status || '').toLowerCase() === 'active').length
+                    : null,
+                talentBench: canAccessModule(userData, 'talent-bench', 'read') ? records.talentBench.length : null,
             },
-            activities: makeActivities(records, currentUserName, start, end),
-            interviews: rangeInterviews,
-            submissions: rangeSubmissions.map((submission) => ({
-                ...submission,
-                submittedAt: toIso(recordDate(submission)),
-                submittedBy: submission.submittedBy || currentUserName,
-            })),
-            submissionChartData: groupSubmissionsByDay(rangeSubmissions),
-            pipelineData: pipelineFromCandidates(records.candidates),
+            activities: canAccessModule(userData, 'activities', 'read')
+                ? makeActivities(records, currentUserName, start, end)
+                : [],
+            interviews: canAccessModule(userData, 'interviews', 'read') ? rangeInterviews : [],
+            submissions: canAccessModule(userData, 'submissions', 'read')
+                ? rangeSubmissions.map((submission) => ({
+                    ...submission,
+                    submittedAt: toIso(recordDate(submission)),
+                    submittedBy: submission.submittedBy || currentUserName,
+                }))
+                : [],
+            submissionChartData: canAccessModule(userData, 'submissions', 'read')
+                ? groupSubmissionsByDay(rangeSubmissions)
+                : [],
+            pipelineData: canAccessModule(userData, 'candidates', 'read')
+                ? pipelineFromCandidates(records.candidates)
+                : [],
             exportRows: {
-                candidates: records.candidates,
-                jobs: records.jobs,
-                submissions: rangeSubmissions,
-                interviews: rangeInterviews,
-                timesheets: rangeTimesheets,
-                projects: records.projects,
+                candidates: canAccessModule(userData, 'candidates', 'read') ? records.candidates : [],
+                jobs: canAccessModule(userData, 'jobs', 'read') ? records.jobs : [],
+                submissions: canAccessModule(userData, 'submissions', 'read') ? rangeSubmissions : [],
+                interviews: canAccessModule(userData, 'interviews', 'read') ? rangeInterviews : [],
+                timesheets: canAccessModule(userData, 'timesheets', 'read') ? rangeTimesheets : [],
+                projects: canAccessModule(userData, 'projects', 'read') ? records.projects : [],
             },
             range: { start, end },
             loading,

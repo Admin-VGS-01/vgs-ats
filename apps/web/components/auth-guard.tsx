@@ -3,19 +3,30 @@
 import React, { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '../lib/firebase/AuthContext';
-
-type AppRole = 'master_admin' | 'admin' | 'manager' | 'recruiter' | 'viewer' | 'user';
+import { canAccessModule, firstAccessibleRoute, type ModuleSlug } from '@/lib/authorization';
 
 export default function AuthGuard({
     children,
     requiredRoles,
+    module,
+    action = 'read',
 }: {
     children: React.ReactNode;
-    requiredRoles?: AppRole[];
+    requiredRoles?: Array<'master_admin' | 'admin' | 'manager' | 'recruiter' | 'viewer' | 'user'>;
+    module?: ModuleSlug;
+    action?: 'create' | 'read' | 'update' | 'delete';
 }) {
     const router = useRouter();
     const { user, userData, loading } = useAuth();
-    const isAuthorized = !requiredRoles?.length || (userData?.role && requiredRoles.includes(userData.role));
+    const roleAuthorized =
+        !requiredRoles?.length
+        || (userData?.systemRole === 'master_admin' && requiredRoles.includes('master_admin'))
+        || (userData?.authorizations.some((authorization) => {
+            const roleSlug = authorization.assignedRole?.slug || authorization.membershipRole;
+            return requiredRoles.includes(roleSlug as typeof requiredRoles[number]);
+        }) ?? false);
+    const permissionAuthorized = !module || canAccessModule(userData, module, action);
+    const isAuthorized = roleAuthorized && permissionAuthorized;
 
     useEffect(() => {
         if (!loading && !user) {
@@ -23,9 +34,9 @@ export default function AuthGuard({
         }
 
         if (!loading && user && !isAuthorized) {
-            router.replace('/dashboard');
+            router.replace(firstAccessibleRoute(userData));
         }
-    }, [user, loading, router, isAuthorized]);
+    }, [user, userData, loading, router, isAuthorized]);
 
     if (loading) {
         return (

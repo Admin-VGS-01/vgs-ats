@@ -3,20 +3,21 @@
 import { useEffect } from 'react';
 import { useRouter } from 'next/navigation';
 import { useAuth } from '@/lib/firebase/AuthContext';
+import { firstAccessibleRoute } from '@/lib/authorization';
 
 export default function Home() {
   const router = useRouter();
-  const { user, loading } = useAuth();
+  const { user, userData, loading } = useAuth();
 
   useEffect(() => {
     if (!loading) {
       if (user) {
-        router.replace('/dashboard');
+        router.replace(firstAccessibleRoute(userData));
       } else {
         router.replace('/login');
       }
     }
-  }, [user, loading, router]);
+  }, [user, userData, loading, router]);
 
   // Show loading state while checking auth
   return (

@@ -116,14 +116,14 @@ export function getFirestore(_app?: unknown) {
     return {};
 }
 
-export function collection(_dbOrRef: unknown, ...segments: string[]): CollectionRef {
+export function collection(_dbOrRef: unknown, ...segments: Array<string | undefined>): CollectionRef {
     const base = (_dbOrRef as CollectionRef | DocRef | undefined)?.path || [];
-    return { kind: 'collection', path: [...base, ...segments.map(String)] };
+    return { kind: 'collection', path: [...base, ...segments.filter(Boolean).map(String)] };
 }
 
-export function doc(_dbOrRef: unknown, ...segments: string[]): DocRef {
+export function doc(_dbOrRef: unknown, ...segments: Array<string | undefined>): DocRef {
     const base = (_dbOrRef as CollectionRef | DocRef | undefined)?.path || [];
-    const path = [...base, ...segments.map(String)];
+    const path = [...base, ...segments.filter(Boolean).map(String)];
     if ((_dbOrRef as CollectionRef | undefined)?.kind === 'collection' && segments.length === 0) {
         path.push(randomId());
     }

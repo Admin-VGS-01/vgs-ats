@@ -1,5 +1,4 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { ensureSchema } from '@/lib/server/postgres';
 import { requireUser } from '@/lib/server/auth';
 import { deletePath, getPath, listPath, setPath, updatePath } from '@/lib/server/firestore-store';
 
@@ -13,7 +12,6 @@ function isThrownResponse(error: unknown): error is Response {
 
 export async function POST(request: NextRequest) {
     try {
-        await ensureSchema();
         const user = await requireUser(request);
         const body = await request.json().catch(() => ({}));
         const path = Array.isArray(body.path) ? body.path.map(String) : [];

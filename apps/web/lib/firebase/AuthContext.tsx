@@ -1,8 +1,7 @@
 'use client';
 
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-
-type AppRole = 'master_admin' | 'admin' | 'manager' | 'recruiter' | 'viewer' | 'user';
+import React, { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import type { SessionUser } from '@/lib/supabase/types';
 
 interface AuthUser {
     uid: string;
@@ -12,31 +11,7 @@ interface AuthUser {
     photoURL?: string | null;
 }
 
-interface ApiUser {
-    id: string;
-    uid?: string;
-    email: string;
-    firstName?: string;
-    lastName?: string;
-    displayName?: string;
-    systemRole?: AppRole;
-    role?: AppRole;
-    teamId?: string;
-    memberships?: Array<{ teamId: string; role: AppRole }>;
-    createdAt?: string;
-}
-
-export interface UserData {
-    uid: string;
-    email: string;
-    firstName: string;
-    lastName: string;
-    role: AppRole;
-    systemRole: AppRole;
-    teamId: string;
-    memberships: Array<{ teamId: string; role: AppRole }>;
-    createdAt?: string;
-}
+type UserData = SessionUser;
 
 interface AuthContextType {
     user: AuthUser | null;
@@ -46,6 +21,7 @@ interface AuthContextType {
     signUp: (email: string, password: string, firstName: string, lastName: string) => Promise<void>;
     signOut: () => Promise<void>;
     resetPassword: (email: string) => Promise<void>;
+    refreshSession: () => Promise<void>;
 }
 
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
@@ -60,42 +36,19 @@ function clearStoredSession() {
     window.localStorage.removeItem('teamId');
 }
 
-function normalizeRole(apiUser: ApiUser): AppRole {
-    if (apiUser.systemRole === 'master_admin') return 'master_admin';
-    return apiUser.role || apiUser.systemRole || 'recruiter';
-}
-
-function toAuthUser(apiUser: ApiUser): AuthUser {
-    const uid = apiUser.uid || apiUser.id;
+function toAuthUser(apiUser: UserData): AuthUser {
     return {
-        uid,
-        id: apiUser.id || uid,
+        uid: apiUser.uid || apiUser.id,
+        id: apiUser.id || apiUser.uid,
         email: apiUser.email,
         displayName: apiUser.displayName || `${apiUser.firstName || ''} ${apiUser.lastName || ''}`.trim(),
     };
 }
 
-function toUserData(apiUser: ApiUser): UserData {
-    const uid = apiUser.uid || apiUser.id;
-    return {
-        uid,
-        email: apiUser.email,
-        firstName: apiUser.firstName || '',
-        lastName: apiUser.lastName || '',
-        role: normalizeRole(apiUser),
-        systemRole: apiUser.systemRole || 'user',
-        teamId: apiUser.teamId || '',
-        memberships: apiUser.memberships || [],
-        createdAt: apiUser.createdAt,
-    };
-}
-
 async function parseAuthResponse(response: Response) {
     const data = await response.json().catch(() => ({}));
-    if (!response.ok) {
-        throw new Error(data.message || 'Authentication request failed');
-    }
-    return data as { access_token?: string; user: ApiUser };
+    if (!response.ok) throw new Error(data.message || 'Authentication request failed');
+    return data as { access_token?: string; user: UserData };
 }
 
 export function AuthProvider({ children }: { children: React.ReactNode }) {
@@ -103,35 +56,44 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     const [userData, setUserData] = useState<UserData | null>(null);
     const [loading, setLoading] = useState(true);
 
-    const persistSession = useCallback((token: string | undefined, apiUser: ApiUser) => {
+    const persistSession = (token: string | undefined, apiUser: UserData) => {
         const nextUser = toAuthUser(apiUser);
-        const nextUserData = toUserData(apiUser);
-
         if (token) window.localStorage.setItem('token', token);
         window.localStorage.setItem('authUser', JSON.stringify(nextUser));
-        if (nextUserData.teamId) {
-            window.localStorage.setItem('teamId', nextUserData.teamId);
-        } else {
-            window.localStorage.removeItem('teamId');
+        if (apiUser.teamId) window.localStorage.setItem('teamId', apiUser.teamId);
+        else window.localStorage.removeItem('teamId');
+        setUser(nextUser);
+        setUserData(apiUser);
+    };
+
+    const refreshSession = async () => {
+        const token = window.localStorage.getItem('token');
+        if (!token) {
+            setUser(null);
+            setUserData(null);
+            return;
         }
 
-        setUser(nextUser);
-        setUserData(nextUserData);
-    }, []);
+        try {
+            const response = await fetch(authUrl(), { headers: { authorization: `Bearer ${token}` } });
+            const data = await parseAuthResponse(response);
+            persistSession(undefined, data.user);
+        } catch (error) {
+            console.error('Session restore failed:', error);
+            clearStoredSession();
+            setUser(null);
+            setUserData(null);
+        }
+    };
 
     useEffect(() => {
         let active = true;
 
         async function restoreSession() {
-            const token = window.localStorage.getItem('token');
-            if (!token) {
-                if (active) setLoading(false);
-                return;
-            }
-
             try {
+                if (!window.localStorage.getItem('token')) return;
                 const response = await fetch(authUrl(), {
-                    headers: { authorization: `Bearer ${token}` },
+                    headers: { authorization: `Bearer ${window.localStorage.getItem('token')}` },
                 });
                 const data = await parseAuthResponse(response);
                 if (active) persistSession(undefined, data.user);
@@ -147,13 +109,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
             }
         }
 
-        restoreSession();
+        void restoreSession();
         return () => {
             active = false;
         };
-    }, [persistSession]);
+    }, []);
 
-    const signIn = useCallback(async (email: string, password: string) => {
+    const signIn = async (email: string, password: string) => {
         const response = await fetch(authUrl(), {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
@@ -161,9 +123,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         });
         const data = await parseAuthResponse(response);
         persistSession(data.access_token, data.user);
-    }, [persistSession]);
+    };
 
-    const signUp = useCallback(async (email: string, password: string, firstName: string, lastName: string) => {
+    const signUp = async (email: string, password: string, firstName: string, lastName: string) => {
         const response = await fetch(authUrl(), {
             method: 'POST',
             headers: { 'content-type': 'application/json' },
@@ -171,36 +133,29 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         });
         const data = await parseAuthResponse(response);
         persistSession(data.access_token, data.user);
-    }, [persistSession]);
+    };
 
-    const signOut = useCallback(async () => {
+    const signOut = async () => {
         clearStoredSession();
         setUser(null);
         setUserData(null);
-    }, []);
+    };
 
-    const resetPassword = useCallback(async (_email: string) => {
+    const resetPassword = async (_email: string) => {
         void _email;
-        throw new Error('Password reset email is not configured for this Postgres auth setup.');
-    }, []);
+        throw new Error('Password reset is only available from platform administration.');
+    };
 
-    const value = useMemo(() => ({
-        user,
-        userData,
-        loading,
-        signIn,
-        signUp,
-        signOut,
-        resetPassword,
-    }), [loading, resetPassword, signIn, signOut, signUp, user, userData]);
+    const value = useMemo(
+        () => ({ user, userData, loading, signIn, signUp, signOut, resetPassword, refreshSession }),
+        [loading, user, userData]
+    );
 
     return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>;
 }
 
 export function useAuth() {
     const context = useContext(AuthContext);
-    if (context === undefined) {
-        throw new Error('useAuth must be used within an AuthProvider');
-    }
+    if (!context) throw new Error('useAuth must be used within an AuthProvider');
     return context;
 }

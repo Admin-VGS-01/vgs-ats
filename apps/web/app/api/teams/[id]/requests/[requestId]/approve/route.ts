@@ -1,33 +1,50 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireTeamRole, requireUser } from '@/lib/server/auth';
-import { ensureSchema, rawQuery } from '@/lib/server/postgres';
+import { requireUser } from '@/lib/server/auth';
+import { requireTenantAdmin } from '@/lib/server/rbac';
+import { adminInsert, adminPatch, adminSelect, assignTenantRole, eq } from '@/lib/server/tenant-api';
 
 interface Params {
     params: Promise<{ id: string; requestId: string }>;
 }
 
 export async function POST(request: NextRequest, { params }: Params) {
-    await ensureSchema();
     const user = await requireUser(request);
     const { id, requestId } = await params;
-    requireTeamRole(user, id, ['admin', 'manager']);
+    requireTenantAdmin(user, id);
 
-    const accessRequest = await rawQuery(
-        'SELECT * FROM ats_team_access_requests WHERE id = $1 AND team_id = $2 AND status = $3',
-        [requestId, id, 'pending']
+    const requests = await adminSelect<Array<{ id: string; user_id: string; tenant_id: string; status: string }>>(
+        `/rest/v1/tenant_access_requests?select=id,user_id,tenant_id,status&${eq('id', requestId)}&${eq('tenant_id', id)}&status=eq.pending`
     );
-    const row = accessRequest.rows[0];
-    if (!row) return NextResponse.json({ message: 'Request not found' }, { status: 404 });
+    const accessRequest = requests[0];
+    if (!accessRequest) {
+        return NextResponse.json({ message: 'Request not found' }, { status: 404 });
+    }
 
-    await rawQuery(
-        `
-            INSERT INTO ats_team_memberships (user_id, team_id, role)
-            VALUES ($1, $2, 'recruiter')
-            ON CONFLICT (user_id, team_id) DO NOTHING
-        `,
-        [row.user_id, id]
+    await adminInsert(
+        '/rest/v1/tenant_memberships',
+        {
+            user_id: accessRequest.user_id,
+            tenant_id: id,
+            role: 'viewer',
+        },
+        'resolution=merge-duplicates,return=minimal'
     );
-    await rawQuery('UPDATE ats_team_access_requests SET status = $1, updated_at = NOW() WHERE id = $2', ['approved', requestId]);
+
+    const recruiterRoles = await adminSelect<Array<{ id: string }>>(
+        `/rest/v1/tenant_roles?select=id&${eq('tenant_id', id)}&slug=eq.recruiter`
+    );
+    if (recruiterRoles[0]) {
+        await assignTenantRole(id, accessRequest.user_id, recruiterRoles[0].id, user.id);
+    }
+
+    await adminPatch(
+        `/rest/v1/tenant_access_requests?${eq('id', requestId)}&${eq('tenant_id', id)}`,
+        {
+            status: 'approved',
+            updated_at: new Date().toISOString(),
+        },
+        'return=minimal'
+    );
 
     return NextResponse.json({ ok: true });
 }

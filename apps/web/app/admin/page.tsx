@@ -1,345 +1,397 @@
 'use client';
 
-import React, { useEffect, useMemo, useState } from 'react';
-import { collection, getDocs } from 'firebase/firestore';
-import { db } from '@/lib/firebase/config';
-import MetricCard from '@/components/dashboard/MetricCard';
-import ActivityFeed from '@/components/dashboard/ActivityFeed';
-import TeamPerformance from '@/components/dashboard/TeamPerformance';
-import ChartCard from '@/components/dashboard/ChartCard';
-import DateRangeSelector, { DateRange } from '@/components/dashboard/DateRangeSelector';
-import ExportButton from '@/components/dashboard/ExportButton';
-import PerformanceChart from '@/components/dashboard/charts/PerformanceChart';
-import SubmissionsChart from '@/components/dashboard/charts/SubmissionsChart';
+import { useEffect, useMemo, useState } from 'react';
+import { Button } from '@/components/ui/button';
 
-type RecordData = Record<string, unknown>;
-
-interface Team extends RecordData {
+interface OrganizationSummary {
     id: string;
     name: string;
-    industry?: string;
-    status?: string;
+    slug: string;
+    industry?: string | null;
+    description?: string | null;
+    status: string;
+    isDiscoverable: boolean;
+    suspendedAt?: string | null;
+    suspendedReason?: string | null;
+    userCount: number;
+    adminCount: number;
+    recordCount: number;
 }
 
-interface UserProfile extends RecordData {
+interface AdminUser {
     id: string;
-    firstName?: string;
-    lastName?: string;
-    email?: string;
-    role?: string;
-    teamId?: string;
+    email: string;
+    firstName: string;
+    lastName: string;
+    memberships: Array<{ tenant_id: string; role: string }>;
+    assignedRoles: Array<{ tenantId: string; roleId?: string; name?: string }>;
 }
 
-interface Activity {
+interface ModuleOption {
     id: string;
-    type: 'user' | 'team' | 'candidate' | 'job' | 'submission';
-    action: string;
-    user: string;
-    timestamp: string;
+    slug: string;
+    name: string;
+    description?: string | null;
 }
 
-function toDate(value: unknown) {
-    if (!value) return null;
-    if (value instanceof Date) return value;
-    if (typeof value === 'object' && value && 'toDate' in value && typeof (value as { toDate?: unknown }).toDate === 'function') {
-        return (value as { toDate: () => Date }).toDate();
-    }
-    const date = new Date(String(value));
-    return Number.isNaN(date.getTime()) ? null : date;
+interface RoleTemplate {
+    id: string;
+    slug: string;
+    name: string;
+    description?: string | null;
+    role_template_permissions?: Array<{
+        can_create: boolean;
+        can_read: boolean;
+        can_update: boolean;
+        can_delete: boolean;
+        permission_modules?: {
+            slug: string;
+            name: string;
+        } | null;
+    }>;
 }
 
-function getBounds(range: DateRange) {
-    const now = new Date();
-    const start = new Date(now);
-    const end = new Date(now);
-    end.setHours(23, 59, 59, 999);
-
-    if (range === 'today') start.setHours(0, 0, 0, 0);
-    else if (range === 'week') {
-        start.setDate(now.getDate() - 6);
-        start.setHours(0, 0, 0, 0);
-    } else if (range === 'quarter') {
-        start.setMonth(now.getMonth() - 2, 1);
-        start.setHours(0, 0, 0, 0);
-    } else if (range === 'year') {
-        start.setMonth(0, 1);
-        start.setHours(0, 0, 0, 0);
-    } else {
-        start.setDate(1);
-        start.setHours(0, 0, 0, 0);
-    }
-
-    return { start, end };
+function apiRequest<T>(body: Record<string, unknown>) {
+    const token = window.localStorage.getItem('token') || '';
+    return fetch('/api/admin/rbac', {
+        method: 'POST',
+        headers: {
+            'content-type': 'application/json',
+            authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify(body),
+    }).then(async (response) => {
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+            throw new Error(data.message || 'Request failed');
+        }
+        return data as T;
+    });
 }
 
-function inRange(value: unknown, start: Date, end: Date) {
-    const date = toDate(value);
-    return Boolean(date && date >= start && date <= end);
-}
-
-function csvValue(value: unknown) {
-    return `"${String(value ?? '').replace(/"/g, '""')}"`;
-}
-
-function downloadBlob(blob: Blob, filename: string) {
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement('a');
-    anchor.href = url;
-    anchor.download = filename;
-    anchor.click();
-    URL.revokeObjectURL(url);
-}
-
-function displayName(user: UserProfile) {
-    return `${user.firstName || ''} ${user.lastName || ''}`.trim() || user.email || user.id;
-}
-
-async function readCollection<T extends RecordData>(path: string[]) {
-    const snapshot = await getDocs(collection(db, ...path));
-    return snapshot.docs.map((item) => ({ id: item.id, ...item.data() })) as T[];
-}
-
-export default function MasterAdminDashboard() {
-    const [teams, setTeams] = useState<Team[]>([]);
-    const [users, setUsers] = useState<UserProfile[]>([]);
-    const [jobs, setJobs] = useState<RecordData[]>([]);
-    const [submissions, setSubmissions] = useState<RecordData[]>([]);
-    const [interviews, setInterviews] = useState<RecordData[]>([]);
-    const [projects, setProjects] = useState<RecordData[]>([]);
-    const [accessRequests, setAccessRequests] = useState<RecordData[]>([]);
+export default function MasterAdminPage() {
+    const [organizations, setOrganizations] = useState<OrganizationSummary[]>([]);
+    const [templates, setTemplates] = useState<RoleTemplate[]>([]);
+    const [modules, setModules] = useState<ModuleOption[]>([]);
+    const [users, setUsers] = useState<AdminUser[]>([]);
+    const [selectedTenantId, setSelectedTenantId] = useState('');
+    const [notice, setNotice] = useState('');
     const [loading, setLoading] = useState(true);
-    const [dateRange, setDateRange] = useState<DateRange>('month');
-    const [exporting, setExporting] = useState(false);
+    const [submitting, setSubmitting] = useState(false);
+    const [orgDraft, setOrgDraft] = useState({
+        name: '',
+        slug: '',
+        industry: '',
+        description: '',
+        isDiscoverable: false,
+    });
+    const [orgAdminDraft, setOrgAdminDraft] = useState({
+        firstName: '',
+        lastName: '',
+        email: '',
+        password: '',
+    });
+
+    const selectedOrganization = useMemo(
+        () => organizations.find((organization) => organization.id === selectedTenantId) || null,
+        [organizations, selectedTenantId]
+    );
+
+    const loadOverview = async () => {
+        setLoading(true);
+        try {
+            const [overview, templateData] = await Promise.all([
+                apiRequest<{
+                    organizations: OrganizationSummary[];
+                    totalUsers: number;
+                    totalRoleTemplates: number;
+                    totalModules: number;
+                }>({ action: 'listOverview' }),
+                apiRequest<{ templates: RoleTemplate[]; modules: ModuleOption[] }>({ action: 'listRoleTemplates' }),
+            ]);
+            setOrganizations(overview.organizations);
+            setTemplates(templateData.templates);
+            setModules(templateData.modules);
+            if (!selectedTenantId && overview.organizations[0]) {
+                setSelectedTenantId(overview.organizations[0].id);
+            }
+        } catch (error) {
+            setNotice(error instanceof Error ? error.message : 'Failed to load platform overview');
+        } finally {
+            setLoading(false);
+        }
+    };
+
+    const loadTenantUsers = async (tenantId: string) => {
+        if (!tenantId) return;
+        try {
+            const data = await apiRequest<{ users: AdminUser[] }>({ action: 'listUsers', tenantId });
+            setUsers(data.users);
+        } catch (error) {
+            setNotice(error instanceof Error ? error.message : 'Failed to load organization users');
+        }
+    };
 
     useEffect(() => {
-        let active = true;
-
-        async function fetchData() {
-            setLoading(true);
-            try {
-                const [teamRows, userRows] = await Promise.all([
-                    readCollection<Team>(['teams']),
-                    readCollection<UserProfile>(['users']),
-                ]);
-
-                const teamCollections = await Promise.all(teamRows.map(async (team) => {
-                    const [teamJobs, teamSubmissions, teamInterviews, teamProjects, teamRequests] = await Promise.all([
-                        readCollection<RecordData>(['teams', team.id, 'jobs']).catch(() => []),
-                        readCollection<RecordData>(['teams', team.id, 'submissions']).catch(() => []),
-                        readCollection<RecordData>(['teams', team.id, 'interviews']).catch(() => []),
-                        readCollection<RecordData>(['teams', team.id, 'projects']).catch(() => []),
-                        fetch(`/api/teams/${team.id}/requests`, {
-                            headers: { authorization: `Bearer ${window.localStorage.getItem('token') || ''}` },
-                        }).then((response) => response.ok ? response.json() : []).catch(() => []),
-                    ]);
-                    return {
-                        jobs: teamJobs.map((item) => ({ ...item, teamId: team.id, teamName: team.name })),
-                        submissions: teamSubmissions.map((item) => ({ ...item, teamId: team.id, teamName: team.name })),
-                        interviews: teamInterviews.map((item) => ({ ...item, teamId: team.id, teamName: team.name })),
-                        projects: teamProjects.map((item) => ({ ...item, teamId: team.id, teamName: team.name })),
-                        requests: teamRequests.map((item: RecordData) => ({ ...item, teamId: team.id, teamName: team.name })),
-                    };
-                }));
-
-                if (!active) return;
-                setTeams(teamRows);
-                setUsers(userRows);
-                setJobs(teamCollections.flatMap((item) => item.jobs));
-                setSubmissions(teamCollections.flatMap((item) => item.submissions));
-                setInterviews(teamCollections.flatMap((item) => item.interviews));
-                setProjects(teamCollections.flatMap((item) => item.projects));
-                setAccessRequests(teamCollections.flatMap((item) => item.requests));
-            } catch (error) {
-                console.error('Failed to fetch dashboard data:', error);
-            } finally {
-                if (active) setLoading(false);
-            }
-        }
-
-        fetchData();
-        return () => {
-            active = false;
-        };
+        void loadOverview();
     }, []);
 
-    const dashboard = useMemo(() => {
-        const { start, end } = getBounds(dateRange);
-        const rangeSubmissions = submissions.filter((item) => inRange(item.submittedAt || item.createdAt, start, end));
-        const rangeInterviews = interviews.filter((item) => inRange(item.scheduledAt || item.createdAt, start, end));
-        const rangeProjects = projects.filter((item) => inRange(item.createdAt, start, end));
+    useEffect(() => {
+        if (selectedTenantId) {
+            void loadTenantUsers(selectedTenantId);
+        }
+    }, [selectedTenantId]);
 
-        const userById = new Map(users.map((user) => [user.id, user]));
-        const performance = users.slice(0, 25).map((user) => {
-            const name = displayName(user);
-            return {
-                id: user.id,
-                name,
-                role: String(user.role || 'user'),
-                metrics: {
-                    submissions: rangeSubmissions.filter((item) => item.createdBy === user.id || item.submittedBy === name).length,
-                    interviews: rangeInterviews.filter((item) => item.createdBy === user.id).length,
-                    placements: rangeProjects.filter((item) => item.createdBy === user.id || item.status === 'completed').length,
-                },
-            };
-        });
-
-        const chartMap = new Map<string, { date: string; submitted: number; approved: number; rejected: number }>();
-        rangeSubmissions.forEach((submission) => {
-            const date = toDate(submission.submittedAt || submission.createdAt);
-            if (!date) return;
-            const label = date.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-            const current = chartMap.get(label) || { date: label, submitted: 0, approved: 0, rejected: 0 };
-            current.submitted += 1;
-            if (submission.status === 'approved' || submission.status === 'offered') current.approved += 1;
-            if (submission.status === 'rejected') current.rejected += 1;
-            chartMap.set(label, current);
-        });
-
-        const activities: Activity[] = [
-            ...teams.filter((team) => inRange(team.createdAt, start, end)).map((team) => ({
-                id: `team-${team.id}`,
-                type: 'team' as const,
-                action: `created team ${team.name}`,
-                user: userById.get(String(team.createdBy || '')) ? displayName(userById.get(String(team.createdBy || ''))!) : 'System',
-                timestamp: toDate(team.createdAt)?.toISOString() || new Date(0).toISOString(),
-            })),
-            ...rangeSubmissions.map((submission) => ({
-                id: `submission-${submission.id}`,
-                type: 'submission' as const,
-                action: `submitted ${submission.candidateName || 'candidate'} to ${submission.jobTitle || 'job'}`,
-                user: String(submission.submittedBy || 'Team'),
-                timestamp: toDate(submission.submittedAt || submission.createdAt)?.toISOString() || new Date(0).toISOString(),
-            })),
-        ].sort((a, b) => new Date(b.timestamp).getTime() - new Date(a.timestamp).getTime());
-
-        return {
-            metrics: {
-                teams: teams.length,
-                users: new Set(users.map((user) => user.id)).size,
-                jobs: jobs.filter((job) => ['open', 'active'].includes(String(job.status || '').toLowerCase())).length,
-                accessRequests: accessRequests.length,
-            },
-            performance,
-            performanceChart: performance.map((member) => ({
-                name: member.name,
-                submissions: member.metrics.submissions,
-                interviews: member.metrics.interviews,
-                placements: member.metrics.placements,
-            })),
-            submissionsChart: Array.from(chartMap.values()),
-            activities,
-            rangeRows: { teams, users, jobs, submissions: rangeSubmissions, interviews: rangeInterviews, projects: rangeProjects, accessRequests },
-        };
-    }, [accessRequests, dateRange, interviews, jobs, projects, submissions, teams, users]);
-
-    const handleExport = (format: 'csv' | 'json') => {
-        setExporting(true);
+    const handleCreateOrganization = async () => {
+        setSubmitting(true);
+        setNotice('');
         try {
-            const filenameDate = new Date().toISOString().slice(0, 10);
-            if (format === 'json') {
-                downloadBlob(
-                    new Blob([JSON.stringify(dashboard.rangeRows, null, 2)], { type: 'application/json;charset=utf-8' }),
-                    `admin-dashboard-${filenameDate}.json`
-                );
-                return;
-            }
-
-            const rows = [
-                ['section', 'id', 'name', 'status', 'team'],
-                ...teams.map((team) => ['team', team.id, team.name, team.status || '', '']),
-                ...users.map((user) => ['user', user.id, displayName(user), user.role || '', user.teamId || '']),
-                ...jobs.map((job) => ['job', job.id, job.title || '', job.status || '', job.teamName || '']),
-                ...submissions.map((submission) => ['submission', submission.id, submission.candidateName || '', submission.status || '', submission.teamName || '']),
-            ];
-            downloadBlob(new Blob([rows.map((row) => row.map(csvValue).join(',')).join('\n')], { type: 'text/csv;charset=utf-8' }), `admin-dashboard-${filenameDate}.csv`);
+            const data = await apiRequest<{ organization: OrganizationSummary }>({
+                action: 'createOrganization',
+                ...orgDraft,
+            });
+            setOrganizations((current) => [data.organization, ...current]);
+            setSelectedTenantId(data.organization.id);
+            setOrgDraft({
+                name: '',
+                slug: '',
+                industry: '',
+                description: '',
+                isDiscoverable: false,
+            });
+            setNotice('Organization created successfully.');
+        } catch (error) {
+            setNotice(error instanceof Error ? error.message : 'Unable to create organization');
         } finally {
-            setExporting(false);
+            setSubmitting(false);
+        }
+    };
+
+    const handleSuspendToggle = async (organization: OrganizationSummary) => {
+        try {
+            await apiRequest({
+                action: 'updateOrganization',
+                tenantId: organization.id,
+                name: organization.name,
+                industry: organization.industry,
+                description: organization.description,
+                isDiscoverable: organization.isDiscoverable,
+                status: organization.status === 'suspended' ? 'active' : 'suspended',
+                suspendedReason: organization.status === 'suspended' ? null : 'Suspended by platform admin',
+            });
+            await loadOverview();
+            setNotice(`Organization ${organization.status === 'suspended' ? 'reactivated' : 'suspended'} successfully.`);
+        } catch (error) {
+            setNotice(error instanceof Error ? error.message : 'Unable to update organization status');
+        }
+    };
+
+    const handleCreateOrgAdmin = async () => {
+        if (!selectedTenantId) return;
+        setSubmitting(true);
+        try {
+            await apiRequest({
+                action: 'createUser',
+                tenantId: selectedTenantId,
+                membershipRole: 'admin',
+                roleId: '',
+                ...orgAdminDraft,
+            });
+            setOrgAdminDraft({
+                firstName: '',
+                lastName: '',
+                email: '',
+                password: '',
+            });
+            await loadTenantUsers(selectedTenantId);
+            setNotice('Organization user created. Assign an admin role from tenant settings if needed.');
+        } catch (error) {
+            setNotice(error instanceof Error ? error.message : 'Unable to create organization admin');
+        } finally {
+            setSubmitting(false);
+        }
+    };
+
+    const handleResetPassword = async (userId: string) => {
+        if (!selectedTenantId) return;
+        const password = window.prompt('Enter the new password for this organization user');
+        if (!password) return;
+        try {
+            await apiRequest({ action: 'resetUserPassword', tenantId: selectedTenantId, userId, password });
+            setNotice('Password reset completed.');
+        } catch (error) {
+            setNotice(error instanceof Error ? error.message : 'Unable to reset password');
         }
     };
 
     if (loading) {
-        return (
-            <div className="flex items-center justify-center min-h-screen">
-                <div className="animate-pulse text-[#4B9DA9]">Loading dashboard...</div>
-            </div>
-        );
+        return <div className="p-8 text-gray-500">Loading platform administration...</div>;
     }
 
     return (
         <div className="min-h-screen bg-[#FAFAFA] p-6">
-            <div className="mb-8">
-                <div className="flex items-start justify-between mb-4">
+            <div className="mx-auto max-w-7xl space-y-8">
+                <div className="flex flex-col gap-3 md:flex-row md:items-end md:justify-between">
                     <div>
-                        <h1 className="text-3xl font-bold text-gray-900 mb-2">Master Admin Dashboard</h1>
-                        <p className="text-gray-600">System-wide overview from Postgres data</p>
+                        <h1 className="text-3xl font-bold text-gray-900">Master Admin Console</h1>
+                        <p className="mt-2 text-sm text-gray-500">Organizations, users, templates, usage, and platform control.</p>
                     </div>
-                    <div className="flex gap-3">
-                        <button
-                            onClick={() => window.location.reload()}
-                            className="px-4 py-2 bg-white border border-gray-300 text-gray-700 rounded-lg font-medium hover:bg-gray-50 transition-all"
-                        >
-                            Refresh
-                        </button>
-                        <ExportButton onExport={handleExport} loading={exporting} />
+                    <Button onClick={() => void loadOverview()}>Refresh Platform Data</Button>
+                </div>
+
+                {notice && (
+                    <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800">
+                        {notice}
+                    </div>
+                )}
+
+                <div className="grid gap-6 lg:grid-cols-4">
+                    <div className="rounded-xl border bg-white p-5 shadow-sm">
+                        <div className="text-sm text-gray-500">Organizations</div>
+                        <div className="mt-2 text-3xl font-bold text-gray-900">{organizations.length}</div>
+                    </div>
+                    <div className="rounded-xl border bg-white p-5 shadow-sm">
+                        <div className="text-sm text-gray-500">Platform Users</div>
+                        <div className="mt-2 text-3xl font-bold text-gray-900">{organizations.reduce((sum, item) => sum + item.userCount, 0)}</div>
+                    </div>
+                    <div className="rounded-xl border bg-white p-5 shadow-sm">
+                        <div className="text-sm text-gray-500">Role Templates</div>
+                        <div className="mt-2 text-3xl font-bold text-gray-900">{templates.length}</div>
+                    </div>
+                    <div className="rounded-xl border bg-white p-5 shadow-sm">
+                        <div className="text-sm text-gray-500">Permission Modules</div>
+                        <div className="mt-2 text-3xl font-bold text-gray-900">{modules.length}</div>
                     </div>
                 </div>
 
-                <DateRangeSelector value={dateRange} onChange={setDateRange} />
-            </div>
+                <div className="grid gap-6 lg:grid-cols-2">
+                    <div className="rounded-xl border bg-white p-6 shadow-sm">
+                        <h2 className="text-xl font-semibold text-gray-900">Create Organization</h2>
+                        <div className="mt-4 grid gap-3 md:grid-cols-2">
+                            <input className="rounded-lg border px-3 py-2" placeholder="Organization name" value={orgDraft.name} onChange={(event) => setOrgDraft((current) => ({ ...current, name: event.target.value }))} />
+                            <input className="rounded-lg border px-3 py-2" placeholder="Slug" value={orgDraft.slug} onChange={(event) => setOrgDraft((current) => ({ ...current, slug: event.target.value }))} />
+                            <input className="rounded-lg border px-3 py-2" placeholder="Industry" value={orgDraft.industry} onChange={(event) => setOrgDraft((current) => ({ ...current, industry: event.target.value }))} />
+                            <label className="flex items-center gap-2 rounded-lg border px-3 py-2 text-sm text-gray-700">
+                                <input type="checkbox" checked={orgDraft.isDiscoverable} onChange={(event) => setOrgDraft((current) => ({ ...current, isDiscoverable: event.target.checked }))} />
+                                Discoverable in join flow
+                            </label>
+                            <textarea className="rounded-lg border px-3 py-2 md:col-span-2" placeholder="Description" value={orgDraft.description} onChange={(event) => setOrgDraft((current) => ({ ...current, description: event.target.value }))} />
+                            <div className="md:col-span-2">
+                                <Button onClick={() => void handleCreateOrganization()} disabled={submitting || !orgDraft.name.trim()}>
+                                    Create Organization
+                                </Button>
+                            </div>
+                        </div>
+                    </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-6 mb-8">
-                <MetricCard title="Total Teams" value={dashboard.metrics.teams} icon={<span className="text-sm font-bold">TM</span>} variant="primary" />
-                <MetricCard title="Total Users" value={dashboard.metrics.users} icon={<span className="text-sm font-bold">US</span>} variant="primary" />
-                <MetricCard title="Active Jobs" value={dashboard.metrics.jobs} icon={<span className="text-sm font-bold">JB</span>} variant="accent" />
-                <MetricCard title="Pending Requests" value={dashboard.metrics.accessRequests} icon={<span className="text-sm font-bold">RQ</span>} variant="warning" />
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
-                <ChartCard title="Platform Submissions" subtitle="Selected range">
-                    <SubmissionsChart data={dashboard.submissionsChart} />
-                </ChartCard>
-
-                <ChartCard title="Top Performers" subtitle="Selected range">
-                    <PerformanceChart data={dashboard.performanceChart} />
-                </ChartCard>
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-6 mb-8">
-                <TeamPerformance members={dashboard.performance} />
-                <ActivityFeed activities={dashboard.activities} />
-            </div>
-
-            <div className="bg-white rounded-xl shadow-md p-6">
-                <div className="flex items-center justify-between mb-4">
-                    <h3 className="text-lg font-semibold text-gray-900">All Teams</h3>
+                    <div className="rounded-xl border bg-white p-6 shadow-sm">
+                        <h2 className="text-xl font-semibold text-gray-900">Create Organization Admin</h2>
+                        <div className="mt-4 grid gap-3 md:grid-cols-2">
+                            <select className="rounded-lg border px-3 py-2 md:col-span-2" value={selectedTenantId} onChange={(event) => setSelectedTenantId(event.target.value)}>
+                                <option value="">Choose organization</option>
+                                {organizations.map((organization) => (
+                                    <option key={organization.id} value={organization.id}>{organization.name}</option>
+                                ))}
+                            </select>
+                            <input className="rounded-lg border px-3 py-2" placeholder="First name" value={orgAdminDraft.firstName} onChange={(event) => setOrgAdminDraft((current) => ({ ...current, firstName: event.target.value }))} />
+                            <input className="rounded-lg border px-3 py-2" placeholder="Last name" value={orgAdminDraft.lastName} onChange={(event) => setOrgAdminDraft((current) => ({ ...current, lastName: event.target.value }))} />
+                            <input className="rounded-lg border px-3 py-2" placeholder="Email" value={orgAdminDraft.email} onChange={(event) => setOrgAdminDraft((current) => ({ ...current, email: event.target.value }))} />
+                            <input className="rounded-lg border px-3 py-2" placeholder="Temporary password" value={orgAdminDraft.password} onChange={(event) => setOrgAdminDraft((current) => ({ ...current, password: event.target.value }))} />
+                            <div className="md:col-span-2">
+                                <Button onClick={() => void handleCreateOrgAdmin()} disabled={submitting || !selectedTenantId || !orgAdminDraft.email || !orgAdminDraft.password}>
+                                    Create Organization User
+                                </Button>
+                            </div>
+                        </div>
+                    </div>
                 </div>
 
-                <div className="overflow-x-auto">
-                    <table className="w-full">
-                        <thead>
-                            <tr className="border-b border-gray-200">
-                                <th className="text-left py-3 px-4 text-sm font-semibold text-gray-700">Team Name</th>
-                                <th className="text-left py-3 px-4 text-sm font-semibold text-gray-700">Industry</th>
-                                <th className="text-left py-3 px-4 text-sm font-semibold text-gray-700">Members</th>
-                                <th className="text-left py-3 px-4 text-sm font-semibold text-gray-700">Status</th>
-                            </tr>
-                        </thead>
-                        <tbody>
-                            {teams.map((team) => (
-                                <tr key={team.id} className="border-b border-gray-100 hover:bg-gray-50">
-                                    <td className="py-3 px-4 font-medium text-gray-900">{team.name}</td>
-                                    <td className="py-3 px-4 text-gray-600">{team.industry || 'General'}</td>
-                                    <td className="py-3 px-4 text-gray-600">{users.filter((user) => user.teamId === team.id).length}</td>
-                                    <td className="py-3 px-4">
-                                        <span className="px-2 py-1 bg-green-100 text-green-700 rounded-full text-xs font-medium">
-                                            {team.status || 'active'}
-                                        </span>
-                                    </td>
-                                </tr>
+                <div className="grid gap-6 lg:grid-cols-[1.3fr,0.7fr]">
+                    <div className="rounded-xl border bg-white p-6 shadow-sm">
+                        <h2 className="text-xl font-semibold text-gray-900">Organizations</h2>
+                        <div className="mt-4 space-y-3">
+                            {organizations.map((organization) => (
+                                <div key={organization.id} className="rounded-xl border p-4">
+                                    <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+                                        <div>
+                                            <div className="font-medium text-gray-900">{organization.name}</div>
+                                            <div className="text-sm text-gray-500">{organization.slug} • {organization.industry || 'General'}</div>
+                                            <div className="mt-2 text-xs text-gray-500">
+                                                Users: {organization.userCount} • Admins: {organization.adminCount} • Records: {organization.recordCount}
+                                            </div>
+                                        </div>
+                                        <div className="flex items-center gap-2">
+                                            <span className={`rounded-full px-3 py-1 text-xs font-medium ${organization.status === 'suspended' ? 'bg-red-100 text-red-700' : 'bg-green-100 text-green-700'}`}>
+                                                {organization.status}
+                                            </span>
+                                            <Button variant="outline" onClick={() => setSelectedTenantId(organization.id)}>Inspect</Button>
+                                            <Button variant="outline" onClick={() => void handleSuspendToggle(organization)}>
+                                                {organization.status === 'suspended' ? 'Reactivate' : 'Suspend'}
+                                            </Button>
+                                        </div>
+                                    </div>
+                                </div>
                             ))}
-                        </tbody>
-                    </table>
+                        </div>
+                    </div>
+
+                    <div className="rounded-xl border bg-white p-6 shadow-sm">
+                        <h2 className="text-xl font-semibold text-gray-900">Role Templates</h2>
+                        <div className="mt-4 space-y-3">
+                            {templates.map((template) => (
+                                <div key={template.id} className="rounded-lg border p-4">
+                                    <div className="font-medium text-gray-900">{template.name}</div>
+                                    <div className="text-sm text-gray-500">{template.description || 'No description'}</div>
+                                    <div className="mt-2 text-xs text-gray-500">
+                                        {(template.role_template_permissions || [])
+                                            .filter((permission) => permission.can_read || permission.can_create || permission.can_update || permission.can_delete)
+                                            .map((permission) => {
+                                                const actions = [
+                                                    permission.can_create && 'C',
+                                                    permission.can_read && 'R',
+                                                    permission.can_update && 'U',
+                                                    permission.can_delete && 'D',
+                                                ].filter(Boolean).join('/');
+                                                return `${permission.permission_modules?.name || 'Module'} (${actions})`;
+                                            })
+                                            .join(', ')}
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
                 </div>
+
+                {selectedOrganization && (
+                    <div className="rounded-xl border bg-white p-6 shadow-sm">
+                        <div className="flex flex-col gap-2 md:flex-row md:items-center md:justify-between">
+                            <div>
+                                <h2 className="text-xl font-semibold text-gray-900">{selectedOrganization.name} Users</h2>
+                                <p className="text-sm text-gray-500">Password resets and quick user inspection for the selected organization.</p>
+                            </div>
+                            <div className="text-sm text-gray-500">Status: {selectedOrganization.status}</div>
+                        </div>
+
+                        <div className="mt-4 space-y-3">
+                            {users.map((entry) => (
+                                <div key={entry.id} className="rounded-xl border p-4">
+                                    <div className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+                                        <div>
+                                            <div className="font-medium text-gray-900">{entry.firstName} {entry.lastName}</div>
+                                            <div className="text-sm text-gray-500">{entry.email}</div>
+                                            <div className="mt-1 text-xs text-gray-500">
+                                                Membership: {entry.memberships.find((membership) => membership.tenant_id === selectedOrganization.id)?.role || '-'}
+                                                {' • '}
+                                                Assigned role: {entry.assignedRoles.find((role) => role.tenantId === selectedOrganization.id)?.name || 'None'}
+                                            </div>
+                                        </div>
+                                        <Button variant="outline" onClick={() => handleResetPassword(entry.id)}>Reset Password</Button>
+                                    </div>
+                                </div>
+                            ))}
+                        </div>
+                    </div>
+                )}
             </div>
         </div>
     );
